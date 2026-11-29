@@ -6,7 +6,7 @@
   <link href="https://daoxuan.cc/atom.xml" rel="self"/>
   
   <link href="https://daoxuan.cc/"/>
-  <updated>2026-11-26T17:24:48.355Z</updated>
+  <updated>2026-11-29T13:40:20.668Z</updated>
   <id>https://daoxuan.cc/</id>
   
   <author>
@@ -15,6 +15,68 @@
   </author>
   
   <generator uri="https://hexo.io/">Hexo</generator>
+  
+  <entry>
+    <title>GPTQ 的 Hessian 与误差补偿机制</title>
+    <link href="https://daoxuan.cc/posts/6020/"/>
+    <id>https://daoxuan.cc/posts/6020/</id>
+    <published>2026-11-29T13:05:00.000Z</published>
+    <updated>2026-11-29T13:40:20.668Z</updated>
+    
+    <content type="html"><![CDATA[<p>一行权重有几百个元素，量化是按顺序一个个来的。第一个被舍入的时候，其余全都还是高精度；轮到最后一个的时候，前面已经全定了，没人能再帮它。</p><p>这一路走下来，误差是怎么不越滚越大的，答案在 Hessian 上。它把“这一层的输入长什么样”压成一个矩阵，让每次舍入产生的误差都能找到别的权重接住。</p><p>Hessian 本身的推导（从平方误差展开到 $H=2XX^\top$）在<a href="/posts/48631/">上一篇文章</a>里已经写完了。这里只关心它在 GPTQ 里被怎么用。</p><h2 id="为什么误差能转移"><a href="#为什么误差能转移" class="headerlink" title="为什么误差能转移"></a>为什么误差能转移</h2><p>把一层的重构误差写成</p><script type="math/tex; mode=display">L=\Delta w^\top XX^\top\Delta w=\frac{1}{2}\Delta w^\top H\Delta w</script><p>$\Delta w$ 是权重误差，$H=2XX^\top$ 是 Hessian。这个式子在 $\Delta w=0$ 处取到最小值 0，往任何方向走一步，损失都按二次型上升。</p><p>二次型的形状决定了补偿的存在空间。如果 $H$ 是单位矩阵的倍数，各个方向互不相干，改动一个权重只会让损失变大，没有替代方案。$H$ 的非对角线元素描述的正是耦合：一个权重往上走，另一个配合往下走，总损失可以几乎不变。</p><p>$H$ 只跟校准输入有关。权重怎么量化、误差怎么累积，$H$ 一动不动。这是整个方法能成立的前提：补偿的“地形”在量化开始之前就固定了，全程不用重算。</p><h2 id="一次舍入：误差怎么摊"><a href="#一次舍入：误差怎么摊" class="headerlink" title="一次舍入：误差怎么摊"></a>一次舍入：误差怎么摊</h2><p>设当前要量化的是第 $q$ 个权重 $w_q$，把它舍到量化网格上：</p><script type="math/tex; mode=display">\operatorname{quant}(w_q),\qquad e=w_q-\operatorname{quant}(w_q)</script><p>$e$ 是这一步制造出来的误差，甩不掉了。剩下的问题是：还自由的权重 $F$ 调整多少，能让整体损失增量最小。</p><p>这是带约束的二次型最小化。约束是 $w_q$ 已经改成 $\operatorname{quant}(w_q)$，损失增量的解是</p><script type="math/tex; mode=display">\delta_F=-\frac{e}{[H_F^{-1}]_{qq}}\,(H_F^{-1})_{:,q}</script><p>上式里的 $H_F^{-1}$ 是去掉已固定行列之后的逆 Hessian。分母是当前权重自己的“曲率账本”，决定这一份误差要配多少补偿；分子取的是逆矩阵中与它对应的那一列，代表它和其他权重的耦合关系，决定补偿往哪些方向分。</p><p>两点值得看清楚。</p><p>补偿是联合算出来的，一次解出所有自由权重的调整量，不是对每个维度各算各的再拼起来。二次型最小化本来就只有一个最优解，各算各的会漏掉权重之间的相互抵消。</p><p>误差没有被抹掉。它只是从 $q$ 身上搬到了 $F$ 上，输出层面的损失增量比“不动别人”要小得多，但不会归零。GPTQ 做的事是让误差在权重之间流转，最终摊到几百个元素上，而不是攒在少数几个被舍入的权重上。</p><h2 id="逐列推进，Hessian-子矩阵跟着缩"><a href="#逐列推进，Hessian-子矩阵跟着缩" class="headerlink" title="逐列推进，Hessian 子矩阵跟着缩"></a>逐列推进，Hessian 子矩阵跟着缩</h2><p>GPTQ 没有一次把所有维度定完，它一列一列地量化。</p><p>处理第 $q$ 列：算出舍入值，算出误差，用逆 Hessian 求出剩余自由权重的补偿量，再把补偿加到它们当前数值上。然后转向下一列。</p><p>下一列拿到的是已经修补过的权重，量化的对象是修补之后的值，不是原始值。这一点决定了补偿必须累加：前面几步的修正一直留在权重里，后面的量化在它们的基础上继续产生误差，继续修。</p><p>$H$ 的数值全程不变，但参与运算的那一块在缩。每固定一个维度，就要从 $H$ 里去掉对应的一行一列，得到新的子矩阵 $H_F$。</p><p>这里有个容易出错的地方：$H_F^{-1}$ 不等于把原来的 $H^{-1}$ 去掉对应行列。删行删列再求逆，和从逆矩阵里删行删列，是两种不同的运算，结果不一样。GPTQ 的实现里这个更新用的是高斯消元的一步：</p><script type="math/tex; mode=display">H_{-q}^{-1}=\left(H^{-1}-\frac{1}{[H^{-1}]_{qq}}H^{-1}_{:,q}H^{-1}_{q,:}\right)_{-q}</script><p>减去的那一项正好是秩一修正，剩下的再划掉第 $q$ 行第 $q$ 列。这样每步只需要 $O(d^2)$ 的运算，而不是重新对一个 $d\times d$ 矩阵求逆。</p><h2 id="三处让它在真实模型上跑起来的改动"><a href="#三处让它在真实模型上跑起来的改动" class="headerlink" title="三处让它在真实模型上跑起来的改动"></a>三处让它在真实模型上跑起来的改动</h2><p>理论上按上面的流程逐列做就完了。真正上到 175B 参数，有三处必须改。</p><p><strong>固定量化顺序。</strong> OBQ 每一步都挑当前误差最小的权重来量化，代价是每一行都要单独维护一套选择逻辑。GPTQ 放弃这个贪心，所有行按同一个列顺序走。论文的观察是，在大层上贪心顺序带来的收益很小，因为挑得晚的那批权重本来就没多少自由权重能帮它补偿。换来的是逆 Hessian 的更新从每个权重一次降到每列一次。设权重矩阵有 $r$ 行、$c$ 列，复杂度由 $O(rc^3)$ 降到 $O\left(\max\left(rc^2,\ c^3\right)\right)$，正好省掉一个 $\min\left(r,c\right)$ 的因子；对 175B 模型的层来说，这是三个数量级以上的差距。</p><p><strong>惰性批量更新。</strong> 每处理一列就把整个权重矩阵和整个逆 Hessian 更新一遍，算术强度太低，GPU 大部分时间在等显存。GPTQ 把列切成 128 列一块，块内的量化误差只累积到块尾，块处理完再向外做一次全局更新。理论计算量没变，显存带宽的压力下来了，实测能快一个数量级。</p><p><strong>Cholesky 分解。</strong> 反复做上面那个秩一更新，数值误差会累积，逆 Hessian 可能失去正定性。一旦不正定，补偿方向会变成反的，那一层直接被量化坏掉，模型越大越容易碰上。GPTQ 的解法是改用 Cholesky 分解，一次把后续所有列需要的信息算出来，再配合阻尼 $\lambda$ 取平均对角线的 1%。稳定性和速度都跟着改善。</p><h2 id="它在哪里会失手"><a href="#它在哪里会失手" class="headerlink" title="它在哪里会失手"></a>它在哪里会失手</h2><p>Hessian 来自校准数据。校准集覆盖不到的输入分布，$H$ 里没有对应的曲率信息，补偿的方向自然是猜的。128 条 2048 token 的 C4 样本能撑住通用文本，换成代码、数学、多语言混排，层输入的分布变了，$H$ 跟着失准。</p><p>校准样本数少于层宽度时，$X_FX_F^\top$ 是奇异的，必须靠阻尼才可逆。阻尼压住了数值问题，也顺手压平了一些方向上的曲率，补偿力度被削弱。$\lambda$ 取得大，稳定但保守；取得小，激进但容易炸。这个取舍没有通用答案。</p><p>2-bit 这种极端位宽下，单个权重的舍入误差本身就很大，二次近似在这么远的距离上不再准。GPTQ 论文里 2-bit 能用的前提是把粒度缩到很小的分组（比如 128 一组），本质上是把补偿限制在局部，靠频繁的小误差来避免一次大误差。</p><p>再就是它只管权重。激活量化、KV cache 量化都不在这个框架里，这些地方的误差来源和权重完全不同。</p><h2 id="一句话的机制"><a href="#一句话的机制" class="headerlink" title="一句话的机制"></a>一句话的机制</h2><p>用校准数据算出一个只跟输入有关的 Hessian，再用它的逆把每次舍入的误差按权重之间的耦合关系摊给还没量化的部分。量化顺序固定、补偿联合求解、逆矩阵增量更新，这三件事把原本跑不动的二阶方法压到了能在单卡上处理 175B 模型的程度。</p><p>误差从来不会消失，只会换一个地方待着。GPTQ 做的就是给它挑一个代价最小的去处。</p><h3 id="参考文献"><a href="#参考文献" class="headerlink" title="参考文献"></a>参考文献</h3><ol><li>Frantar, E., Ashkboos, S., Hoefler, T., &amp; Alistarh, D. (2023). <em>GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers</em>. ICLR 2023. arXiv:2210.17323.</li><li>Frantar, E., Singh, S. P., &amp; Alistarh, D. (2022). <em>Optimal Brain Compression: A Framework for Accurate Post-Training Quantization and Pruning</em>. NeurIPS 2022.</li><li>Hassibi, B., &amp; Stork, D. G. (1993). <em>Second Order Derivatives for Network Pruning: Optimal Brain Surgeon</em>. NeurIPS 1992.</li></ol>]]></content>
+    
+    
+      
+      
+    <summary type="html">&lt;p&gt;一行权重有几百个元素，量化是按顺序一个个来的。第一个被舍入的时候，其余全都还是高精度；轮到最后一个的时候，前面已经全定了，没人能再帮它。&lt;/p&gt;
+&lt;p&gt;这一路走下来，误差是怎么不越滚越大的，答案在 Hessian 上。它把“这一层的输入长什么样”压成一个矩阵，让每次舍入产生</summary>
+      
+    
+    
+    
+    <category term="AI" scheme="https://daoxuan.cc/categories/AI/"/>
+    
+    
+    <category term="AI" scheme="https://daoxuan.cc/tags/AI/"/>
+    
+    <category term="深度学习" scheme="https://daoxuan.cc/tags/%E6%B7%B1%E5%BA%A6%E5%AD%A6%E4%B9%A0/"/>
+    
+    <category term="量化" scheme="https://daoxuan.cc/tags/%E9%87%8F%E5%8C%96/"/>
+    
+    <category term="数学" scheme="https://daoxuan.cc/tags/%E6%95%B0%E5%AD%A6/"/>
+    
+  </entry>
+  
+  <entry>
+    <title>Hessian 矩阵的完整推导：从损失函数到 GPTQ 的误差补偿</title>
+    <link href="https://daoxuan.cc/posts/48631/"/>
+    <id>https://daoxuan.cc/posts/48631/</id>
+    <published>2026-11-29T12:50:00.000Z</published>
+    <updated>2026-11-29T13:38:55.464Z</updated>
+    
+    <content type="html"><![CDATA[<p>量化一个线性层，把 FP16 权重换成 INT4。权重差了多少可以量，但真正决定精度的是这一层的输出差了多少。输出误差是权重误差的函数，先把它写成平方和，再求两次导，得到的那个矩阵就是 Hessian。GPTQ 后面所有的误差补偿，用的都是它的逆。</p><h2 id="先把“差多少”写成一个函数"><a href="#先把“差多少”写成一个函数" class="headerlink" title="先把“差多少”写成一个函数"></a>先把“差多少”写成一个函数</h2><p>假设一个线性层只有两个输入特征：</p><script type="math/tex; mode=display">y=w_1x_1+w_2x_2</script><p>量化之后权重变成 $\widehat w_1$、$\widehat w_2$，变化量记为</p><script type="math/tex; mode=display">\Delta w_1=\widehat w_1-w_1,\qquad \Delta w_2=\widehat w_2-w_2</script><p>单组输入上的输出差就是</p><script type="math/tex; mode=display">\Delta y=\Delta w_1x_1+\Delta w_2x_2</script><p>这个式子里输入是给定的，未知的只有 $\Delta w$。谁是被求导的变量，从这一步就定下来了。</p><p>模型不是只过一组数据。校准集有 $m$ 组，第 $t$ 组的误差记作 $e_t$，层级的重构误差定义为所有样本的平方和：</p><script type="math/tex; mode=display">\boxed{L=\sum_{t=1}^{m}\left(\Delta w_1x_1^{(t)}+\Delta w_2x_2^{(t)}\right)^2}</script><p>为什么平方？两个原因。一是避免正负抵消：$e_1=3$、$e_2=-4$，直接加起来是 $-1$，看不出两组样本一共差了多少，平方之后是 $9+16=25$，量级对得上。二是平方函数处处可导，二阶展开写得出来，后面那套推导全靠这一点。</p><h2 id="展开成二元二次型"><a href="#展开成二元二次型" class="headerlink" title="展开成二元二次型"></a>展开成二元二次型</h2><p>把 $\Delta w_1$、$\Delta w_2$ 简写成 $a$、$b$，损失函数变成</p><script type="math/tex; mode=display">L=\sum_{t=1}^{m}(ax_1^{(t)}+bx_2^{(t)})^2</script><p>用完全平方 $(u+v)^2=u^2+2uv+v^2$ 展开，再把求和拆到每一项：</p><script type="math/tex; mode=display">L=a^2\sum_t (x_1^{(t)})^2+2ab\sum_t x_1^{(t)}x_2^{(t)}+b^2\sum_t (x_2^{(t)})^2</script><p>三个和式都只跟数据有关，是三个常数，分别记作</p><script type="math/tex; mode=display">A=\sum_t(x_1^{(t)})^2,\qquad B=\sum_t(x_2^{(t)})^2,\qquad C=\sum_t x_1^{(t)}x_2^{(t)}</script><p>于是</p><script type="math/tex; mode=display">\boxed{L=Aa^2+2Cab+Bb^2}</script><p>到这里，一个求和形式的损失函数缩成了标准二元二次函数。它只有三项，求导是机械的。</p><h2 id="一次求导给出梯度"><a href="#一次求导给出梯度" class="headerlink" title="一次求导给出梯度"></a>一次求导给出梯度</h2><p>对 $a$ 求偏导：</p><script type="math/tex; mode=display">\frac{\partial L}{\partial a}=2Aa+2Cb</script><p>对 $b$ 求偏导：</p><script type="math/tex; mode=display">\frac{\partial L}{\partial b}=2Ca+2Bb</script><p>排成向量：</p><script type="math/tex; mode=display">\nabla L=\begin{bmatrix}2Aa+2Cb\\2Ca+2Bb\end{bmatrix}</script><p>梯度说的是往哪边调、调多快。$\partial L/\partial a=10$ 的意思是，在当前位置稍微增大 $a$，损失跟着涨；稍微减小，损失则降。</p><p>但梯度只描述当前点的斜率。两条曲线 $f_1(x)=x^2$ 和 $f_2(x)=10x^2$ 在 $x=0$ 处导数都是 0，斜率一模一样，可第二条陡得多。想知道“偏离多远之后损失涨多快”，一阶导数不够。</p><h2 id="再求一次导，得到-Hessian"><a href="#再求一次导，得到-Hessian" class="headerlink" title="再求一次导，得到 Hessian"></a>再求一次导，得到 Hessian</h2><p>对梯度再求一次偏导：</p><script type="math/tex; mode=display">\frac{\partial^2 L}{\partial a^2}=2A,\qquad\frac{\partial^2 L}{\partial a\partial b}=2C,\qquad\frac{\partial^2 L}{\partial b\partial a}=2C,\qquad\frac{\partial^2 L}{\partial b^2}=2B</script><p>按行列排成矩阵：</p><script type="math/tex; mode=display">H=\begin{bmatrix}\dfrac{\partial^2 L}{\partial a^2} & \dfrac{\partial^2 L}{\partial a\partial b}\\[0.6em]\dfrac{\partial^2 L}{\partial b\partial a} & \dfrac{\partial^2 L}{\partial b^2}\end{bmatrix}=\begin{bmatrix}2A & 2C\\2C & 2B\end{bmatrix}=2\begin{bmatrix}A & C\\C & B\end{bmatrix}</script><p>矩阵里每个元素都是损失函数关于两个权重变化量的二阶偏导，所以它叫二阶导数矩阵。对角线上的 $2A$、$2B$ 是各自方向的曲率，非对角线上的 $2C$ 是两个方向之间的耦合。</p><p>耦合在量化里很关键。一个权重被舍入，误差不必只由它自己承担，动一动跟它相关的其他权重，可以把输出拉回来。GPTQ 的补偿公式就是从这两个非对角元素长出来的。</p><h2 id="化成矩阵乘法：H-2XX-T"><a href="#化成矩阵乘法：H-2XX-T" class="headerlink" title="化成矩阵乘法：H = 2XX^T"></a>化成矩阵乘法：H = 2XX^T</h2><p>上面那个矩阵能用数据矩阵直接写出来。把两组输入按列拼起来：</p><script type="math/tex; mode=display">X=\begin{bmatrix}x_1^{(1)} & x_1^{(2)} & \cdots & x_1^{(m)}\\x_2^{(1)} & x_2^{(2)} & \cdots & x_2^{(m)}\end{bmatrix}\in\mathbb{R}^{d\times m}</script><p>这里 $d=2$。算 $XX^\top$，第 $(i,j)$ 个元素是第 $i$ 个特征与第 $j$ 个特征在所有样本上的内积：</p><script type="math/tex; mode=display">XX^\top=\begin{bmatrix}\sum_t (x_1^{(t)})^2 & \sum_t x_1^{(t)}x_2^{(t)}\\[0.4em]\sum_t x_2^{(t)}x_1^{(t)} & \sum_t (x_2^{(t)})^2\end{bmatrix}=\begin{bmatrix}A & C\\C & B\end{bmatrix}</script><p>所以</p><script type="math/tex; mode=display">\boxed{H=2XX^\top}</script><p>对 $d$ 个输入特征的线性层，同样的推导原样成立，$X$ 换成 $d\times m$ 的校准输入矩阵就行。这就是 GPTQ 论文里的写法。</p><p>有一个容易看漏的地方：$H$ 只跟输入有关，跟权重无关。校准数据定下来，$H$ 就定下来；权重怎么量化、误差怎么累积，都不改变 $H$ 本身。这条性质后面会反复用到。</p><h2 id="为什么非要两次"><a href="#为什么非要两次" class="headerlink" title="为什么非要两次"></a>为什么非要两次</h2><p>一阶导数回答方向。往哪边调，损失降得最快。梯度下降就是照这个走的：</p><script type="math/tex; mode=display">w_{\text{new}}=w_{\text{old}}-\eta\nabla L</script><p>二阶导数回答代价。沿着某个方向偏出去同样一段距离，损失涨多少。$f_1’’=2$、$f_2’’=20$，第二条陡十倍，同样的偏移付出十倍的损失。</p><p>放到多权重的情形，二阶导数还多给一样东西，就是非对角线元素描述的相互影响。有了它，“这个权重不能再动了，让别的权重替它背一部分误差”才变成可计算的操作，而不是拍脑袋。</p><h2 id="GPTQ-拿它做什么"><a href="#GPTQ-拿它做什么" class="headerlink" title="GPTQ 拿它做什么"></a>GPTQ 拿它做什么</h2><p>论文第 3 节把逐层量化写成一个重构问题：</p><script type="math/tex; mode=display">\min_{\widehat W}\ \|WX-\widehat WX\|_F^2</script><p>让量化后的层输出尽量贴近原来的层输出。对权重矩阵的每一行单独看，目标函数都是 $\Delta w^\top XX^\top \Delta w$ 的形状，Hessian 正好是 $2XX^\top$。</p><p>量化到中途，一部分权重已经定死，剩下还能动的集合记作 $F$，对应的 Hessian 用输入的子矩阵：</p><script type="math/tex; mode=display">H_F=2X_FX_F^\top</script><p>GPTQ 和它继承的 OBQ 用的是逆 Hessian。设当前被量化的那个权重是 $w_q$，舍入误差</p><script type="math/tex; mode=display">e=w_q-\operatorname{quant}(w_q)</script><p>剩余自由权重的补偿量是</p><script type="math/tex; mode=display">\delta_F=-\frac{e}{[H_F^{-1}]_{qq}}\,(H_F^{-1})_{:,q}</script><p>公式背后的流程只有四件事：舍入、算误差、用逆 Hessian 定补偿的方向和大小、把补偿加到还没量化的权重上。下一列重复一遍。</p><p>Hessian 在这里的分工很清楚。逆 Hessian 里与当前权重对应的那个对角元，是它自己的敏感程度，决定这个误差有多大分量；对应的那一列，是它和其他权重的耦合，决定补偿往哪些方向摊。误差不是被消灭，是被转移到还自由的权重上。</p><p>实际实现里还会给 Hessian 加一项阻尼：</p><script type="math/tex; mode=display">H_\lambda=2XX^\top+\lambda I</script><p>$\lambda$ 取平均对角线的 1%，用来压条件数，避免求逆时数值炸掉。论文还额外用 Cholesky 分解替代反复求逆，原因是逐列更新累积的数值误差会让逆矩阵失去正定性，方向一旦错，这一层的量化会坏得没法看。</p><p>还有一个工程上的问题。每处理一列就全量更新一次逆矩阵和权重，算术强度太低，时间全花在搬数据上。GPTQ 的做法是把列切成 128 列一块，块内的更新只在块内做，块处理完再一次性向外做全局更新。计算量没少，显存访问的次数降下来了。</p><h2 id="把整条链子收一下"><a href="#把整条链子收一下" class="headerlink" title="把整条链子收一下"></a>把整条链子收一下</h2><p>量化造成输出偏差，偏差写成平方和，平方和展开成二次型，求一次导得梯度，再求一次导得 Hessian，取逆之后用来分摊误差。整条链子可以压成三行：</p><script type="math/tex; mode=display">L=\Delta w^\top XX^\top\Delta w,\qquad\nabla L=2XX^\top\Delta w,\qquadH=\nabla^2 L=2XX^\top</script><p>三个概念各管一件事：</p><ul><li><strong>损失</strong>：量化之后，这一层的输出差了多少。</li><li><strong>梯度</strong>：动权重时损失往哪个方向变、变多快。它管方向，不管代价。</li><li><strong>Hessian</strong>：损失在不同权重方向上有多陡，权重之间怎么互相牵动。它管代价和耦合。</li></ul><p>GPTQ 用 Hessian，不是为了算一个矩阵出来好看，而是要那份“改这个权重、别的权重跟着动多少”的二阶信息。没有这层信息，量化只能一个权重一个权重地就近舍入；有了它，误差才有地方可去。</p><h3 id="参考文献"><a href="#参考文献" class="headerlink" title="参考文献"></a>参考文献</h3><ol><li>Frantar, E., Ashkboos, S., Hoefler, T., &amp; Alistarh, D. (2023). <em>GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers</em>. ICLR 2023. arXiv:2210.17323.</li><li>Frantar, E., Singh, S. P., &amp; Alistarh, D. (2022). <em>Optimal Brain Compression: A Framework for Accurate Post-Training Quantization and Pruning</em>. NeurIPS 2022.</li><li>Hassibi, B., &amp; Stork, D. G. (1993). <em>Second Order Derivatives for Network Pruning: Optimal Brain Surgeon</em>. NeurIPS 1992.</li></ol>]]></content>
+    
+    
+      
+      
+    <summary type="html">&lt;p&gt;量化一个线性层，把 FP16 权重换成 INT4。权重差了多少可以量，但真正决定精度的是这一层的输出差了多少。输出误差是权重误差的函数，先把它写成平方和，再求两次导，得到的那个矩阵就是 Hessian。GPTQ 后面所有的误差补偿，用的都是它的逆。&lt;/p&gt;
+&lt;h2 id=&quot;</summary>
+      
+    
+    
+    
+    <category term="AI" scheme="https://daoxuan.cc/categories/AI/"/>
+    
+    
+    <category term="AI" scheme="https://daoxuan.cc/tags/AI/"/>
+    
+    <category term="深度学习" scheme="https://daoxuan.cc/tags/%E6%B7%B1%E5%BA%A6%E5%AD%A6%E4%B9%A0/"/>
+    
+    <category term="量化" scheme="https://daoxuan.cc/tags/%E9%87%8F%E5%8C%96/"/>
+    
+    <category term="数学" scheme="https://daoxuan.cc/tags/%E6%95%B0%E5%AD%A6/"/>
+    
+  </entry>
   
   <entry>
     <title>FlashAttention：把 N×N 注意力矩阵留在片上</title>
