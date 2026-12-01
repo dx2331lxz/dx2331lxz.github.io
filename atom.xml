@@ -6,7 +6,7 @@
   <link href="https://daoxuan.cc/atom.xml" rel="self"/>
   
   <link href="https://daoxuan.cc/"/>
-  <updated>2026-11-29T13:40:20.668Z</updated>
+  <updated>2026-12-01T15:08:14.187Z</updated>
   <id>https://daoxuan.cc/</id>
   
   <author>
@@ -15,6 +15,34 @@
   </author>
   
   <generator uri="https://hexo.io/">Hexo</generator>
+  
+  <entry>
+    <title>AWQ 的激活感知缩放：通过等价变换降低量化误差与降维优化</title>
+    <link href="https://daoxuan.cc/posts/55569/"/>
+    <id>https://daoxuan.cc/posts/55569/</id>
+    <published>2026-12-01T15:08:14.000Z</published>
+    <updated>2026-12-01T15:08:14.187Z</updated>
+    
+    <content type="html"><![CDATA[<p>在 AWQ（Activation-aware Weight Quantization）中，激活感知缩放（Activation-aware Scaling）是其降低权重量化误差的核心技术。这一方法不仅利用了权重与激活之间的数学关系，还采用了一种简化优化空间的策略，将原本需要优化多个通道缩放系数的问题，转化为只需要搜索一个超参数的问题。</p><p>这其中有两个值得关注的思路。</p><h2 id="一、通过同时缩放权重和激活，实现量化误差的降低"><a href="#一、通过同时缩放权重和激活，实现量化误差的降低" class="headerlink" title="一、通过同时缩放权重和激活，实现量化误差的降低"></a>一、通过同时缩放权重和激活，实现量化误差的降低</h2><p>首先考虑一个线性层：</p><script type="math/tex; mode=display">Y=WX</script><p>其中，$W$ 是权重矩阵，$X$ 是输入激活，$Y$ 是线性层的输出。</p><p>在低比特量化中，我们需要对权重 $W$ 进行量化。由于量化会产生舍入误差，因此实际输出变成：</p><script type="math/tex; mode=display">\hat Y=Q(W)X</script><p>其中，$Q$ 表示量化函数。量化误差最终会通过输入激活传递到输出端。</p><p>对于单个权重元素，可以将其引起的输出误差近似表示为：</p><script type="math/tex; mode=display">\Delta y=\Delta w\cdot x</script><p>这说明，即使权重的量化误差相同，不同输入激活也会导致不同程度的输出误差。当输入激活幅度较大时，权重量化产生的微小误差也可能被放大。</p><p>因此，AWQ 提出了一个思路：既然权重量化误差会受到输入激活幅度的影响，那么是否可以通过调整权重和激活的数值尺度，降低重要通道上的量化误差？</p><p>对于原始计算：</p><script type="math/tex; mode=display">Y=WX</script><p>引入逐输入通道缩放系数 $s$，可以得到：</p><script type="math/tex; mode=display">Y=(W\operatorname{diag}(s))(\operatorname{diag}(s)^{-1}X)</script><p>由于权重乘以了缩放系数 $s$，而对应的输入激活除以了相同的系数，因此两者相互抵消，模型原始计算结果保持不变。</p><p>但是，在实际量化时，权重需要经过量化函数，因此变为：</p><script type="math/tex; mode=display">\hat Y=Q(W\operatorname{diag}(s))(\operatorname{diag}(s)^{-1}X)</script><p>此时，缩放前后的量化误差可能不同。</p><p>以单个通道为例，假设原始计算为：</p><script type="math/tex; mode=display">y=wx</script><p>量化之后：</p><script type="math/tex; mode=display">\hat y=Q(w)x</script><p>缩放之后：</p><script type="math/tex; mode=display">y=(ws)\frac{x}{s}</script><p>量化之后：</p><script type="math/tex; mode=display">\hat y'=Q(ws)\frac{x}{s}</script><p>于是，缩放之后的输出误差为：</p><script type="math/tex; mode=display">\left(Q(ws)-ws\right)\frac{x}{s}</script><p>可以看出，缩放不仅改变了权重的数值范围，还改变了量化误差作用于输入激活时的尺度。</p><p>在量化步长基本不变的情况下，将重要通道对应的权重放大，可以减小其相对量化误差；同时，由于对应激活被缩小，权重的量化误差对最终输出造成的影响也会降低。</p><p>例如，某个通道原本为：</p><script type="math/tex; mode=display">w=0.1,\quad x=100</script><p>原始输出为：</p><script type="math/tex; mode=display">y=0.1\times100=10</script><p>假设权重量化后变成：</p><script type="math/tex; mode=display">Q(w)=0.12</script><p>那么量化输出为：</p><script type="math/tex; mode=display">\hat y=0.12\times100=12</script><p>输出误差为 2。</p><p>现在令缩放系数 $s=10$，得到：</p><script type="math/tex; mode=display">w'=1,\quad x'=10</script><p>原始输出仍然是：</p><script type="math/tex; mode=display">y=1\times10=10</script><p>假设缩放之后的权重量化结果为：</p><script type="math/tex; mode=display">Q(w')=1.02</script><p>那么量化输出为：</p><script type="math/tex; mode=display">\hat y'=1.02\times10=10.2</script><p>输出误差降低到了 0.2。</p><p>这个例子说明，通过同时缩放权重和激活，可以在不改变模型原始计算结果的情况下，改变权重的量化误差特性，从而降低量化造成的输出误差。</p><p>对于 AWQ 而言，由于它采用的是仅权重量化（Weight-only Quantization），最终只需要量化权重，而激活仍然保持较高精度。因此，这种重新分配权重和激活数值尺度的方式，能够为重要权重通道提供更好的量化保护。</p><p>需要注意的是，实际量化通常采用分组量化，缩放也可能改变量化组的量化步长。因此，并不是缩放越大越好，还需要考虑其他通道的量化误差。</p><h2 id="二、通过引入一个控制参数，将多参数优化问题转化为单参数优化问题"><a href="#二、通过引入一个控制参数，将多参数优化问题转化为单参数优化问题" class="headerlink" title="二、通过引入一个控制参数，将多参数优化问题转化为单参数优化问题"></a>二、通过引入一个控制参数，将多参数优化问题转化为单参数优化问题</h2><p>理解了缩放可以降低量化误差之后，还存在一个问题：究竟应该如何确定缩放系数？</p><p>假设一个 Linear 层具有 $C$ 个输入通道，那么逐通道缩放系数可以表示为：</p><script type="math/tex; mode=display">s=[s_1,s_2,\ldots,s_C]</script><p>理论上，可以直接搜索所有通道的缩放系数，使量化前后的输出误差最小：</p><script type="math/tex; mode=display">s^*=\arg\min_s L(s)</script><p>其中：</p><script type="math/tex; mode=display">L(s)=\left|Q(W\operatorname{diag}(s))(\operatorname{diag}(s)^{-1}X)-WX\right|</script><p>但是，这种方式需要优化 $C$ 个参数。当通道数量较大时，搜索空间也会变得很大。</p><p>AWQ 在这里采用了一个非常巧妙的参数化思路：<strong>不直接搜索每个通道的缩放系数，而是利用各通道激活幅度之间的相对关系，构造一个具有共同规律的缩放向量，再通过一个参数控制这种规律的强弱。</strong></p><p>首先，通过校准集统计各输入通道的平均激活幅度：</p><script type="math/tex; mode=display">s_X=\operatorname{Mean}(|X|)</script><p>得到一个逐通道的激活统计向量。</p><p>然后，AWQ 将缩放系数限制在以下形式：</p><script type="math/tex; mode=display">\boxed{s=s_X^\alpha}</script><p>其中，$\alpha$ 是一个标量超参数，$s_X$ 是已经统计得到的逐通道激活幅度向量。这里的指数运算是逐元素进行的。</p><p>例如，假设：</p><script type="math/tex; mode=display">s_X=[9,4,1]</script><p>那么：</p><p>当 $\alpha=0$ 时：</p><script type="math/tex; mode=display">s=[1,1,1]</script><p>所有通道都不缩放。</p><p>当 $\alpha=0.5$ 时：</p><script type="math/tex; mode=display">s=[3,2,1]</script><p>激活幅度较大的通道获得更大的缩放系数。</p><p>当 $\alpha=1$ 时：</p><script type="math/tex; mode=display">s=[9,4,1]</script><p>缩放程度最为激进。</p><p>可以发现，原本需要分别确定 $C$ 个通道的缩放系数，现在不再需要独立优化每一个参数，而是利用激活统计信息确定各通道缩放系数之间的相对关系，只需要调整一个指数参数 $\alpha$，就能控制整个缩放向量的变化程度。</p><p>这样，原来的多参数优化问题：</p><script type="math/tex; mode=display">s^*=\arg\min_s L(s)</script><p>就转化成了单参数优化问题：</p><script type="math/tex; mode=display">\boxed{\alpha^*=\arg\min_\alpha L(s_X^\alpha)}</script><p>AWQ 随后通过网格搜索，在预先设定的区间内尝试不同的 $\alpha$，计算每种缩放方式对应的量化误差，最终选择误差最小的参数。</p><p>这种方法的关键在于：利用参数之间的共同性质或先验结构，将原本自由度较高的多参数优化问题限制在一个低维参数空间中，从而简化搜索过程。</p><p>当然，这种降维也意味着放弃了一部分自由度。它不再允许每个通道独立选择最优缩放系数，而是要求所有通道遵循由激活统计量决定的统一缩放规律。这种限制减少了优化自由度，也降低了对校准集进行过度拟合的风险。</p><h2 id="三、总结：AWQ-激活感知缩放的两个核心思想"><a href="#三、总结：AWQ-激活感知缩放的两个核心思想" class="headerlink" title="三、总结：AWQ 激活感知缩放的两个核心思想"></a>三、总结：AWQ 激活感知缩放的两个核心思想</h2><p>AWQ 的激活感知缩放实际上体现了两个很有价值的优化思路：</p><p><strong>第一，通过等价变换重新分配权重和激活的数值尺度。</strong></p><p>在保持原始模型计算结果不变的情况下，同时放大重要通道对应的权重、缩小对应的激活，从而改善重要权重的量化误差特性，降低量化误差对最终输出的影响。</p><p><strong>第二，通过参数化降维，将多参数优化问题转化为单参数优化问题。</strong></p><p>原本需要为每个通道分别搜索缩放系数，AWQ 则利用校准集提取的激活统计信息，构造统一的缩放规律：</p><script type="math/tex; mode=display">s=s_X^\alpha</script><p>从而只需要搜索一个控制整体缩放程度的指数参数 $\alpha$，就可以确定所有通道的缩放系数。</p><p>这两个思路相互配合：第一个思路解决了如何通过缩放降低量化误差的问题，第二个思路解决了如何高效确定缩放系数的问题。这也是 AWQ 能够在不依赖反向传播的情况下，实现有效激活感知缩放的关键。</p>]]></content>
+    
+    
+      
+      
+    <summary type="html">&lt;p&gt;在 AWQ（Activation-aware Weight Quantization）中，激活感知缩放（Activation-aware Scaling）是其降低权重量化误差的核心技术。这一方法不仅利用了权重与激活之间的数学关系，还采用了一种简化优化空间的策略，将原本需要优</summary>
+      
+    
+    
+    
+    <category term="AI" scheme="https://daoxuan.cc/categories/AI/"/>
+    
+    
+    <category term="AI" scheme="https://daoxuan.cc/tags/AI/"/>
+    
+    <category term="深度学习" scheme="https://daoxuan.cc/tags/%E6%B7%B1%E5%BA%A6%E5%AD%A6%E4%B9%A0/"/>
+    
+    <category term="量化" scheme="https://daoxuan.cc/tags/%E9%87%8F%E5%8C%96/"/>
+    
+  </entry>
   
   <entry>
     <title>GPTQ 的 Hessian 与误差补偿机制</title>
