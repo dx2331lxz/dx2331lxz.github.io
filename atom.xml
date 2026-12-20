@@ -6,7 +6,7 @@
   <link href="https://daoxuan.cc/atom.xml" rel="self"/>
   
   <link href="https://daoxuan.cc/"/>
-  <updated>2026-12-03T09:33:39.875Z</updated>
+  <updated>2026-12-20T12:33:14.966Z</updated>
   <id>https://daoxuan.cc/</id>
   
   <author>
@@ -15,6 +15,37 @@
   </author>
   
   <generator uri="https://hexo.io/">Hexo</generator>
+  
+  <entry>
+    <title>手机架构梳理</title>
+    <link href="https://daoxuan.cc/posts/59780/"/>
+    <id>https://daoxuan.cc/posts/59780/</id>
+    <published>2026-12-20T12:30:00.000Z</published>
+    <updated>2026-12-20T12:33:14.966Z</updated>
+    
+    <content type="html"><![CDATA[<p>手机架构可以从整机一路拆到 SoC，再拆到 Hexagon NPU 的内部单元。下面按这个顺序整理，先看整体，再看层级。</p><h2 id="手机整体架构"><a href="#手机整体架构" class="headerlink" title="手机整体架构"></a>手机整体架构</h2><p><img src="/img/posts/phone-architecture/phone-overall-architecture.webp" alt="手机整体架构：LPDDR DRAM、Snapdragon 8 Gen 2 SoC、UFS、摄像头、显示屏、电池与射频模块"></p><h2 id="骁龙-8-Gen-5-芯片架构"><a href="#骁龙-8-Gen-5-芯片架构" class="headerlink" title="骁龙 8 Gen 5 芯片架构"></a>骁龙 8 Gen 5 芯片架构</h2><p><img src="/img/posts/phone-architecture/snapdragon-8-gen-5-architecture.webp" alt="骁龙 8 Gen 5（SM8845）逻辑架构：Oryon CPU、Adreno GPU、Hexagon NPU、ISP、Modem 与系统互联"></p><h2 id="SoC-结构"><a href="#SoC-结构" class="headerlink" title="SoC 结构"></a>SoC 结构</h2><p><img src="/img/posts/phone-architecture/hexagon-npu-htp-architecture.webp" alt="Hexagon NPU / HTP V81 逻辑硬件结构：Hexagon DSP 核心、HVX、HMX、VTCM 与 DMA"></p><h2 id="层级分析"><a href="#层级分析" class="headerlink" title="层级分析"></a>层级分析</h2><figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br></pre></td><td class="code"><pre><span class="line">Snapdragon 8 Gen 5 SoC</span><br><span class="line">│</span><br><span class="line">├── Oryon CPU</span><br><span class="line">├── Adreno GPU</span><br><span class="line">├── Hexagon NPU / HTP</span><br><span class="line">│   ├── Hexagon DSP Core</span><br><span class="line">│   │   ├── Scalar ALU</span><br><span class="line">│   │   ├── Register</span><br><span class="line">│   │   └── Control Unit</span><br><span class="line">│   ├── HVX（向量计算单元）</span><br><span class="line">│   ├── HMX（矩阵计算单元）</span><br><span class="line">│   ├── VTCM（8 MB 局部存储）</span><br><span class="line">│   ├── DMA Engine</span><br><span class="line">│   └── Cache / Local Memory</span><br><span class="line">├── ISP</span><br><span class="line">├── Modem</span><br><span class="line">├── System NoC</span><br><span class="line">└── DDR Controller</span><br></pre></td></tr></table></figure><h2 id="层级分析图"><a href="#层级分析图" class="headerlink" title="层级分析图"></a>层级分析图</h2><p><img src="/img/posts/phone-architecture/sm8845-hardware-hierarchy.webp" alt="Snapdragon 8 Gen 5 SoC 硬件层级：Oryon CPU、Adreno GPU、Hexagon NPU 与存储数据通路" style="width: 80%; max-height: none;" /></p><p>NPU 通过 DSP 进行控制，DSP 相当于 NPU 上的 CPU；HVX 和 HMX 使用共享内存进行通信。</p><p>VTCM 通常由多个 bank 构成，可以进行并行读取。</p>]]></content>
+    
+    
+      
+      
+    <summary type="html">&lt;p&gt;手机架构可以从整机一路拆到 SoC，再拆到 Hexagon NPU 的内部单元。下面按这个顺序整理，先看整体，再看层级。&lt;/p&gt;
+&lt;h2 id=&quot;手机整体架构&quot;&gt;&lt;a href=&quot;#手机整体架构&quot; class=&quot;headerlink&quot; title=&quot;手机整体架构&quot;&gt;&lt;/a&gt;</summary>
+      
+    
+    
+    
+    <category term="硬件" scheme="https://daoxuan.cc/categories/%E7%A1%AC%E4%BB%B6/"/>
+    
+    
+    <category term="硬件" scheme="https://daoxuan.cc/tags/%E7%A1%AC%E4%BB%B6/"/>
+    
+    <category term="手机" scheme="https://daoxuan.cc/tags/%E6%89%8B%E6%9C%BA/"/>
+    
+    <category term="SoC" scheme="https://daoxuan.cc/tags/SoC/"/>
+    
+    <category term="NPU" scheme="https://daoxuan.cc/tags/NPU/"/>
+    
+  </entry>
   
   <entry>
     <title>从 Switch Transformer 学习三个值得借鉴的模型设计思想</title>
